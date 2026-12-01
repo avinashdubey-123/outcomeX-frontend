@@ -3,6 +3,7 @@
 // TODO: replace with Transak/MoonPay widget for production
 
 import { useEffect, useRef, useState } from "react"
+import { createPortal } from "react-dom"
 import { toast } from "sonner"
 
 import { useAppSelector } from "@/app/hooks"
@@ -116,11 +117,11 @@ export const MetaMaskDepositModal = ({ open, onClose }: MetaMaskDepositModalProp
 
   if (!open) return null
 
-  return (
+  return createPortal(
     <div
       ref={overlayRef}
       onClick={handleOverlay}
-      className="fixed inset-0 z-100 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
     >
       <div
         role="dialog"
@@ -203,6 +204,7 @@ export const MetaMaskDepositModal = ({ open, onClose }: MetaMaskDepositModalProp
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }

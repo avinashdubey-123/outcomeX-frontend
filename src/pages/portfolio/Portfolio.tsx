@@ -4,6 +4,7 @@ import { Filter, MoreVertical, RefreshCw, Search, X } from "lucide-react"
 import { useEffect, useState } from "react"
 import { useSelector, useStore } from "react-redux"
 import { useNavigate } from "react-router"
+import { toast } from "sonner"
 
 import { useAppDispatch } from "@/app/hooks"
 import type { RootState } from "@/app/store"
@@ -19,6 +20,7 @@ import {
 } from "@/features/auth/authSlice"
 import { LOGIN_METHODS } from "@/features/auth/authTypes/loginMethodsTypes"
 import { useMagic } from "@/features/auth/lib/magic"
+import { getWalletErrorMessage } from "@/libs/walletErrors"
 import { MOCK_PORTFOLIO_CHART, MOCK_PORTFOLIO_STATS } from "@/mocks/mockPortfolio"
 
 import { PortfolioChart } from "./components/PortfolioChart"
@@ -85,7 +87,15 @@ const PortfolioPage = () => {
       setMetamaskDepositOpen(true)
       return
     }
-    await magic?.wallet.showUI()
+    try {
+      if (!magic || (loginMethod !== LOGIN_METHODS.Email && loginMethod !== LOGIN_METHODS.Google))
+        throw new Error("Wallet not ready")
+      await magic.wallet.showUI()
+    } catch (error) {
+      toast.error(
+        getWalletErrorMessage(error, "Could not open your wallet. Please reconnect and try again."),
+      )
+    }
   }
 
   // ── Refresh ──

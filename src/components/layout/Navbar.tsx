@@ -20,6 +20,7 @@ import {
 import { type FC, useEffect, useMemo, useRef, useState } from "react"
 import { useDispatch, useSelector } from "react-redux"
 import { useLocation, useNavigate } from "react-router"
+import { toast } from "sonner"
 
 import { useAppSelector } from "@/app/hooks"
 import { LoginModal } from "@/components/auth/LoginModal"
@@ -50,6 +51,7 @@ import {
 } from "@/features/ui/uiSlice"
 import { useDebouncedCallback } from "@/hooks/custom/useDebounce"
 import { formatCash, formatPortfolio } from "@/libs/formatCurrency"
+import { getWalletErrorMessage } from "@/libs/walletErrors"
 import { setMetaMaskLoggedOut } from "@/routes/utils"
 
 import { MetaMaskDepositModal } from "../deposit/MetaMaskDepositModal"
@@ -490,8 +492,17 @@ export const Navbar: FC = () => {
       return
     }
     setDepositLoading(true)
-    await magic?.wallet.showUI()
-    setDepositLoading(false)
+    try {
+      if (!magic || (loginMethod !== LOGIN_METHODS.Email && loginMethod !== LOGIN_METHODS.Google))
+        throw new Error("Wallet not ready")
+      await magic.wallet.showUI()
+    } catch (error) {
+      toast.error(
+        getWalletErrorMessage(error, "Could not open your wallet. Please reconnect and try again."),
+      )
+    } finally {
+      setDepositLoading(false)
+    }
   }
 
   const handlePortfolioClick = () => {

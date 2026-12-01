@@ -154,6 +154,7 @@ export const {
   useVerifyWalletMutation,
   useProfileQuery,
   useGetLockedBalanceQuery,
+  useLazyGetLockedBalanceQuery,
   useSubmitNameMutation,
   useUpdateProfileMutation,
 } = authApi

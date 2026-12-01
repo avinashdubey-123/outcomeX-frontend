@@ -19,6 +19,7 @@ export interface TradePanelProps {
   onTrade?: (o: TradePanelOrder) => void
   onLoginRequired?: () => void
   onDepositRequired?: () => void
+  isTrading?: boolean
   approvalState?: "idle" | "approving-usdc" | "approving-ctf" | "signing" | "submitting"
   // Which side starts selected (e.g. from clicking Yes/No on a market card). Defaults to "yes".
   initialOutcome?: "yes" | "no"
@@ -43,6 +44,7 @@ const TradePanel = ({
   onLoginRequired,
   onDepositRequired,
   approvalState = "idle",
+  isTrading = false,
   initialOutcome = "yes",
 }: TradePanelProps) => {
   const labelA = isCrypto ? "Up" : "Yes"
@@ -713,7 +715,10 @@ const TradePanel = ({
         {/* ── Place Order button ── */}
         <button
           className={`w-full p-3.5 rounded-2md font-deafult font-black cursor-pointer bg-primary disabled:bg-secondary/80 disabled:cursor-not-allowed text-black transition-all duration-300 shadow-[0px_4px_6px_-4px_#10D26033,0px_10px_15px_-3px_#10D26033] disabled:shadow-[0px_4px_6px_-4px_#8b949e33,0px_10px_15px_-3px_#8b949e33] mb-5 flex items-center justify-center gap-2 ${action === "Sell" ? " sell" : ""}`}
-          disabled={approvalState !== "idle" || (buttonState === "trade" && tradeDisabled)}
+          disabled={
+            isTrading || approvalState !== "idle" || (buttonState === "trade" && tradeDisabled)
+          }
+          aria-busy={isTrading || approvalState !== "idle"}
           onClick={() => {
             if (buttonState === "login") {
               onLoginRequired?.()
@@ -727,7 +732,7 @@ const TradePanel = ({
           }}
         >
           {/* spinner — only shown when processing */}
-          {approvalState !== "idle" && (
+          {(isTrading || approvalState !== "idle") && (
             <span className="animate-spin rounded-full h-4 w-4 border-b-2 border-black" />
           )}
 
@@ -736,7 +741,7 @@ const TradePanel = ({
           {buttonState === "deposit" && "Deposit"}
           {buttonState === "trade" &&
             {
-              idle: "Place Order",
+              idle: isTrading ? "Checking wallet..." : "Place Order",
               "approving-usdc": "Approving USDC...",
               "approving-ctf": "Approving shares...",
               signing: "Sign in wallet...",

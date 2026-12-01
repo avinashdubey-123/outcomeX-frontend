@@ -1,10 +1,11 @@
 import { ethers } from "ethers"
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { useSelector } from "react-redux"
 import { toast } from "sonner"
 
 import { useAppDispatch } from "@/app/hooks"
 import type { RootState } from "@/app/store"
+import { useLazyGetLockedBalanceQuery } from "@/features/api/auth/authApi"
 import { useCreateOrderMutation } from "@/features/api/orders/orderApi"
 import { reserveAmount } from "@/features/auth/authSlice"
 import { LOGIN_METHODS } from "@/features/auth/authTypes/loginMethodsTypes"
@@ -13,11 +14,13 @@ import { useMagic } from "@/features/auth/lib/magic"
 import { switchToAmoy } from "@/features/auth/switchChain"
 import { addOrder } from "@/features/orders/orderSlice"
 import { ADDRESSES, ERC20_ABI } from "@/libs/contracts"
+import { getWalletErrorMessage } from "@/libs/walletErrors"
 
 import type { TradeOrder } from "./TradeTypes"
 
 // ── Typed contract interfaces ─────────────────────────────────────────────────
 interface USDCContract extends ethers.BaseContract {
+  balanceOf(owner: string): Promise<bigint>
   allowance(owner: string, spender: string): Promise<bigint>
   approve(
     spender: string,
@@ -67,6 +70,7 @@ export const useTrade = () => {
   const loginMethod = useSelector((s: RootState) => s.auth.loginMethod)
   const address = useSelector((s: RootState) => s.auth.publicAddress)
   const selectedMarket = useSelector((s: RootState) => s.markets.selectedMarket)
+  const tradeInFlight = useRef(false)
   const [isTrading, setIsTrading] = useState(false)
   const [tradeError, setTradeError] = useState<string | null>(null)
   const [approvalState, setApprovalState] = useState<
@@ -74,6 +78,7 @@ export const useTrade = () => {
   >("idle")
 
   const [createOrder] = useCreateOrderMutation()
+  const [getLockedBalance] = useLazyGetLockedBalanceQuery()
   // ── Step 1: get signer ────────────────────────────────────────────────────
 
   const getSigner = async (): Promise<ethers.JsonRpcSigner> => {
@@ -84,12 +89,17 @@ export const useTrade = () => {
       if (!p) throw new Error("Browser wallet not found")
       await switchToAmoy(p)
       provider = new ethers.BrowserProvider(p)
-    } else {
+    } else if (loginMethod === LOGIN_METHODS.Email || loginMethod === LOGIN_METHODS.Google) {
       if (!magic?.rpcProvider) throw new Error("Magic not ready")
       provider = new ethers.BrowserProvider(magic.rpcProvider as ethers.Eip1193Provider)
+    } else {
+      throw new Error("No valid authentication method")
     }
-
-    return new ethers.JsonRpcSigner(provider, address!)
+    const signer = await provider.getSigner()
+    if ((await signer.getAddress()).toLowerCase() !== address?.toLowerCase()) {
+      throw new Error("Wallet account changed")
+    }
+    return signer
   }
 
   // ── Step 1b: read on-chain nonce ──────────────────────────────────────────
@@ -247,18 +257,17 @@ export const useTrade = () => {
 
   // ── Main: executeTrade ────────────────────────────────────────────────────
   const executeTrade = async (order: TradeOrder) => {
-    if (!address) return
+    if (!address || tradeInFlight.current) return
 
+    // Acquire synchronously: React state alone cannot block calls before the next render.
+    tradeInFlight.current = true
     setIsTrading(true)
     setTradeError(null)
 
     try {
-      const signer = await getSigner()
-
+      let usdcAmount = 0n
       if (order.action === "Buy") {
-        setApprovalState("approving-usdc")
         // Calculate required USDC in micro-units (1e6)
-        let usdcAmount: bigint
         if (order.orderType === "Market") {
           // order.amount is in dollars (e.g., 5.0)
           usdcAmount = BigInt(Math.round((order.amount ?? 0) * 1_000_000))
@@ -268,6 +277,30 @@ export const useTrade = () => {
           usdcAmount = BigInt(Math.round(totalDollars * 1_000_000))
         }
 
+        const rpcUrl = import.meta.env.VITE_RPC_URL || "https://polygon-amoy-bor-rpc.publicnode.com"
+        const publicProvider = new ethers.JsonRpcProvider(rpcUrl)
+        try {
+          const usdc = new ethers.Contract(
+            ADDRESSES.USDC,
+            ERC20_ABI,
+            publicProvider,
+          ) as unknown as USDCContract
+          const [balance, locked] = await Promise.all([
+            usdc.balanceOf(address),
+            getLockedBalance(undefined, false).unwrap(),
+          ])
+          const available = balance - BigInt(locked.data.lockedAmount)
+          if (usdcAmount <= 0n || available < usdcAmount) {
+            throw new Error("Insufficient USDC balance")
+          }
+        } finally {
+          publicProvider.destroy()
+        }
+      }
+
+      const signer = await getSigner()
+      if (order.action === "Buy") {
+        setApprovalState("approving-usdc")
         await approveUSDC(signer, usdcAmount)
       } else {
         setApprovalState("approving-ctf")
@@ -344,38 +377,11 @@ export const useTrade = () => {
       dispatch(reserveAmount(usdcToReserve))
     } catch (err: unknown) {
       console.error("Trade error:", err)
-      let message = "Trade failed. Please try again."
-
-      if (err instanceof Error) {
-        // Wallet / ethers errors
-        const code = (err as unknown as { code?: number | string }).code
-        if (code === 4001 || err.message.includes('reason="rejected"')) {
-          message = "Transaction rejected by user."
-        } else if (err.message.includes("MetaMask not found")) {
-          message = "MetaMask not found. Please install the MetaMask extension."
-        } else if (err.message.includes("Magic not ready")) {
-          message = "Wallet not ready. Please try again."
-        } else if (err.message.includes("insufficient funds")) {
-          message = "Insufficient funds for gas fees."
-        } else if (
-          err.message.includes("Unexpected error") ||
-          err.message.includes("eth_accounts") ||
-          err.message.includes("UNKNOWN_ERROR")
-        ) {
-          message = "Wallet connection unstable. Please try again."
-        } else if (err.message) {
-          message = err.message
-        }
-      } else if (typeof err === "object" && err !== null) {
-        // RTK Query / backend API errors: { status: number, data: { message: string } }
-        const apiErr = err as { status?: number; data?: { message?: string; type?: string } }
-        if (apiErr.data?.message) {
-          message = apiErr.data.message
-        }
-      }
+      const message = getWalletErrorMessage(err, "Trade failed. Please try again.")
 
       setTradeError(message)
     } finally {
+      tradeInFlight.current = false
       setIsTrading(false)
       setApprovalState("idle")
     }

@@ -7,6 +7,7 @@ import { toast } from "sonner"
 import { useAppSelector } from "@/app/hooks"
 import { LoginModal } from "@/components/auth/LoginModal"
 import { IcoBookmarkSm, IcoClockSm, IcoShareSm, IcoVolSm } from "@/components/custom/EventPageIcons"
+import { MetaMaskDepositModal } from "@/components/deposit/MetaMaskDepositModal"
 import TradePanel from "@/components/event/tradePanel/TradePanel"
 import { CommentSection } from "@/components/market/comment/CommentSection"
 import { MarketResolvedCard } from "@/components/market/MarketResolvedCard"
@@ -21,7 +22,8 @@ import {
   useGetOracleTimelineQuery,
   useToggleBookmarkMutation,
 } from "@/features/api/markets/marketApi"
-import { selectIsAuthenticated } from "@/features/auth/authSlice"
+import { selectIsAuthenticated, selectLoginMethod } from "@/features/auth/authSlice"
+import { LOGIN_METHODS } from "@/features/auth/authTypes/loginMethodsTypes"
 import { useMagic } from "@/features/auth/lib/magic"
 import { selectSelectedMarket } from "@/features/markets/marketSelectors"
 import { isMarketResolved } from "@/features/markets/marketStatus"
@@ -30,6 +32,7 @@ import { usePriceChart } from "@/hooks/socket/usePriceChart"
 import type { TradeOrder, TradePanelOrder } from "@/hooks/trade/TradeTypes"
 import { useTrade } from "@/hooks/trade/useTrade"
 import { formatMarketDate } from "@/libs/formatDate"
+import { getWalletErrorMessage } from "@/libs/walletErrors"
 import { generateMockCandles } from "@/mocks/mockPriceHistory"
 
 type TabKey = "rules" | "activity" | "orderbook" | "comments"
@@ -48,6 +51,26 @@ const EventPage = () => {
   const [searchParams] = useSearchParams()
   const initialOutcome = searchParams.get("outcome") === "no" ? "no" : "yes"
   const { magic } = useMagic()
+  const loginMethod = useAppSelector(selectLoginMethod)
+  const [depositOpen, setDepositOpen] = useState(false)
+  const handleDepositRequired = async () => {
+    toast.error(getWalletErrorMessage(new Error("Insufficient USDC balance")), {
+      id: "trade-insufficient-usdc",
+    })
+    if (loginMethod === LOGIN_METHODS.MetaMask) {
+      setDepositOpen(true)
+      return
+    }
+    try {
+      if (!magic || (loginMethod !== LOGIN_METHODS.Email && loginMethod !== LOGIN_METHODS.Google))
+        throw new Error("Wallet not ready")
+      await magic.wallet.showUI()
+    } catch (error) {
+      toast.error(
+        getWalletErrorMessage(error, "Could not open your wallet. Please reconnect and try again."),
+      )
+    }
+  }
 
   const [activeTab, setActiveTab] = useState<TabKey>("rules")
   const [isLoginOpen, setIsLoginOpen] = useState(false)
@@ -55,7 +78,7 @@ const EventPage = () => {
   const [isMobileTradeOpen, setIsMobileTradeOpen] = useState(false)
   const isAuthenticated = useAppSelector(selectIsAuthenticated)
 
-  const { executeTrade, tradeError, approvalState } = useTrade()
+  const { executeTrade, isTrading, tradeError, approvalState } = useTrade()
 
   const { data: apiMarket, isLoading, isError } = useGetMarketByIdQuery(id ?? "")
   const { data: apiMarketPrice } = useGetMarketPriceQuery(apiMarket?.optionGroupId ?? "", {
@@ -205,6 +228,7 @@ const EventPage = () => {
 
   return (
     <>
+      <MetaMaskDepositModal open={depositOpen} onClose={() => setDepositOpen(false)} />
       <div className=" bg-background text-white selection:bg-primary/30 mt-4 md:mt-6 mb-12 md:mb-18.5 overflow-x-hidden">
         <LoginModal open={isLoginOpen} onClose={() => setIsLoginOpen(false)} />
         <ShareModal
@@ -374,9 +398,10 @@ const EventPage = () => {
                       noProbability={finalPrice ? 100 - finalPrice : 50}
                       isCrypto={false}
                       onLoginRequired={() => setIsLoginOpen(true)}
-                      onDepositRequired={() => magic?.wallet?.showUI()}
+                      onDepositRequired={handleDepositRequired}
                       onTrade={handleTrade}
                       approvalState={approvalState}
+                      isTrading={isTrading}
                     />
                   </>
                 )}
@@ -388,7 +413,7 @@ const EventPage = () => {
       </div>
 
       {/* ── Mobile Trade Drawer ── */}
-      {isMobileTradeOpen && (
+      {isMobileTradeOpen && !depositOpen && (
         <>
           <div
             className="fixed inset-0 bg-black/70 backdrop-blur-sm z-200"
@@ -427,11 +452,12 @@ const EventPage = () => {
                   noProbability={finalPrice ? 100 - finalPrice : 50}
                   isCrypto={false}
                   onLoginRequired={() => setIsLoginOpen(true)}
-                  onDepositRequired={() => magic?.wallet?.showUI()}
+                  onDepositRequired={handleDepositRequired}
                   // The drawer stays open after "Place order" so the user can follow the progress
                   // (approvals / signing) and any error; it closes with the X or by tapping outside.
                   onTrade={handleTrade}
                   approvalState={approvalState}
+                  isTrading={isTrading}
                 />
               )}
             </div>
