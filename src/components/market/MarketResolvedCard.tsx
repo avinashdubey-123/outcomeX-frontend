@@ -50,6 +50,11 @@ export const MarketResolvedCard = ({
     now,
   )
 
+  const showDisputeStatus =
+    !isSettle &&
+    (latestOracleAction === 2 || isDisputeSettlement || localDisputeRaised) &&
+    !!message
+
   const handleRaiseDispute = () => {
     navigate(`/dispute/${marketId ?? ""}`)
   }
@@ -86,27 +91,23 @@ export const MarketResolvedCard = ({
         >
           {showProposed ? proposedOutcome : winningOutcome}
         </div>
-
-        {showProposed && latestOracleAction === 1 && canRaiseDispute && (
-          <p className="text-xs text-white/40 italic -mt-1 mb-1">
-            Awaiting settlement — not yet final
-          </p>
-        )}
       </div>
 
       {/* Dispute Section */}
-      <div className="px-5  text-center">
-        {canRaiseDispute && marketId ? (
-          <button
-            onClick={handleRaiseDispute}
-            className="w-full py-2 px-4 rounded-lg border border-dispute bg-dispute/10 text-dispute text-sm font-semibold hover:bg-dispute/20 transition-colors"
-          >
-            Raise Dispute
-          </button>
-        ) : latestOracleAction == null ? null : ( // Timeline not yet loaded — show nothing to avoid flash of wrong state
-          <p className="text-xs text-white/40 italic">{message}</p>
-        )}
-      </div>
+      {(canRaiseDispute && marketId) || showDisputeStatus ? (
+        <div className="px-5  text-center">
+          {canRaiseDispute && marketId ? (
+            <button
+              onClick={handleRaiseDispute}
+              className="w-full py-2 px-4 rounded-lg border border-dispute bg-dispute/10 text-dispute text-sm font-semibold hover:bg-dispute/20 transition-colors"
+            >
+              Raise Dispute
+            </button>
+          ) : (
+            <p className="text-xs text-white/40 italic">{message}</p>
+          )}
+        </div>
+      ) : null}
     </div>
   )
 }

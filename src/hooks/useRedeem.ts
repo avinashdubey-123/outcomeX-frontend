@@ -1,7 +1,7 @@
 // src/hooks/useRedeem.ts
 
 import { ethers } from "ethers"
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { useSelector } from "react-redux"
 import { toast } from "sonner"
 
@@ -9,8 +9,8 @@ import type { RootState } from "@/app/store"
 import { LOGIN_METHODS } from "@/features/auth/authTypes/loginMethodsTypes"
 import { getActiveInjectedProvider } from "@/features/auth/lib/injectedProvider"
 import { useMagic } from "@/features/auth/lib/magic"
-import { ADDRESSES } from "@/libs/contracts"
-import { CTF_REDEEM_ABI } from "@/libs/contracts"
+import { waitForDisputeTransaction as waitForTransaction } from "@/hooks/dispute/transactionHelpers"
+import { ADDRESSES, CTF_REDEEM_ABI, NETWORK } from "@/libs/contracts"
 import type { Position } from "@/mocks/mockPortfolio"
 // ── ABI — only what we need from ConditionalTokens ───────────────────────────
 
@@ -35,6 +35,8 @@ export const useRedeem = () => {
   const [redeemState, setRedeemState] = useState<RedeemState>("idle")
   const [redeemError, setRedeemError] = useState<string | null>(null)
   const [redeemingId, setRedeemingId] = useState<string | null>(null)
+  const busy = useRef(false)
+  const pendingTransactions = useRef(new Map<string, { hash: string; startBlock: number }>())
   // Optimistic local tracking — avoids needing a backend "mark as redeemed" call
   const [redeemedIds, setRedeemedIds] = useState<Set<string>>(new Set())
 
@@ -56,13 +58,15 @@ export const useRedeem = () => {
 
   // ── main redeem function ──────────────────────────────────────────────────
   const redeem = async (position: Position) => {
+    if (busy.current) return
+
     if (!address) {
       toast.error("Wallet not connected")
       return
     }
 
     // guard — should not be callable in these states but be safe
-    if (!position.isResolved || position.isRedeemed) {
+    if (!position.isResolved || position.isRedeemed || redeemedIds.has(position.id)) {
       toast.error("Position is not redeemable")
       return
     }
@@ -72,34 +76,61 @@ export const useRedeem = () => {
       return
     }
 
+    busy.current = true
     setRedeemingId(position.id)
     setRedeemState("waiting-signature")
     setRedeemError(null)
 
+    let publicProvider: ethers.JsonRpcProvider | undefined
+    const pendingKey = `${address.toLowerCase()}:${position.id}`
     try {
       const signer = await getSigner()
+      if ((await signer.provider.getNetwork()).chainId !== BigInt(NETWORK.chainId))
+        throw new Error("Switch your wallet to Polygon Amoy before redeeming.")
 
-      // determine indexSet based on which side user held
-      const indexSet = position.side === "YES" ? INDEX_SET_YES : INDEX_SET_NO
+      const rpcRequest = new ethers.FetchRequest(
+        NETWORK.rpcUrl || "https://polygon-amoy-bor-rpc.publicnode.com",
+      )
+      rpcRequest.timeout = 15_000
+      const provider = new ethers.JsonRpcProvider(rpcRequest)
+      publicProvider = provider
+      provider.pollingInterval = 2000
+      if ((await provider.getNetwork()).chainId !== BigInt(NETWORK.chainId))
+        throw new Error("The configured RPC is not connected to Polygon Amoy.")
 
-      const ctf = new ethers.Contract(ADDRESSES.ConditionalTokens, CTF_REDEEM_ABI, signer)
-
+      let pending = pendingTransactions.current.get(pendingKey)
+      if (!pending) {
+        const indexSet = position.side === "YES" ? INDEX_SET_YES : INDEX_SET_NO
+        const ctf = new ethers.Contract(ADDRESSES.ConditionalTokens, CTF_REDEEM_ABI, signer)
+        const request = await ctf
+          .getFunction("redeemPositions")
+          .populateTransaction(position.collateralToken, position.conditionId, [indexSet])
+        const startBlock = await provider.getBlockNumber()
+        // Let the wallet estimate gas and fees. Read the broadcast hash directly:
+        // sendTransaction can otherwise poll the wallet RPC indefinitely.
+        const hash = await signer.sendUncheckedTransaction(request)
+        pending = { hash, startBlock }
+        pendingTransactions.current.set(pendingKey, pending)
+      }
       setRedeemState("redeeming")
 
-      // getFunction() is safer than optional chaining — throws clearly if ABI is wrong
-      // Explicit gas overrides bypass Polygon Amoy's unreliable EIP-1559 fee estimation
-      const tx = await ctf.getFunction("redeemPositions")(
-        position.collateralToken,
-        position.conditionId,
-        [indexSet],
-        {
-          gasLimit: 500_000n,
-          maxFeePerGas: ethers.parseUnits("50", "gwei"),
-          maxPriorityFeePerGas: ethers.parseUnits("30", "gwei"),
+      const { hash, startBlock } = pending
+      await waitForTransaction({
+        wait: async (confirmations, timeout = 120_000) => {
+          const deadline = Date.now() + timeout
+          // The public RPC may take a moment to see the wallet's broadcast.
+          while (Date.now() < deadline) {
+            const tx = await provider.getTransaction(hash)
+            if (tx)
+              return tx
+                .replaceableTransaction(startBlock)
+                .wait(confirmations, Math.max(1, deadline - Date.now()))
+            await new Promise((resolve) => setTimeout(resolve, 1000))
+          }
+          throw new Error("Confirmation is taking longer than expected.")
         },
-      )
-
-      await tx.wait()
+      })
+      pendingTransactions.current.delete(pendingKey)
 
       setRedeemState("done")
 
@@ -109,19 +140,22 @@ export const useRedeem = () => {
 
       toast.success(`Redeemed! USDC sent to your wallet.`)
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Redeem failed"
-      const short = msg.split("(")[0]?.trim().slice(0, 60)
+      if (ethers.isError(err, "CALL_EXCEPTION") || ethers.isError(err, "TRANSACTION_REPLACED"))
+        pendingTransactions.current.delete(pendingKey)
+      const msg = pendingTransactions.current.has(pendingKey)
+        ? "Redeem was sent but confirmation is unavailable. Check your wallet; clicking Redeem again will check the existing transaction."
+        : err instanceof Error
+          ? err.message
+          : "Redeem failed"
+      const short = msg.split("(")[0]?.trim()
       setRedeemState("error")
       setRedeemError(short || null)
       toast.error(short)
       console.error("Redeem error:", err)
     } finally {
       setRedeemingId(null)
-      // reset back to idle after short delay so button state is visible
-      setTimeout(() => {
-        setRedeemState("idle")
-        setRedeemError(null)
-      }, 3000)
+      busy.current = false
+      publicProvider?.destroy()
     }
   }
 
