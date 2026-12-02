@@ -1,10 +1,15 @@
 import { AlertTriangle, ArrowLeft, Check, Clock, Copy, Gavel, Loader2 } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { useRef, useState } from "react"
 import { useNavigate, useParams } from "react-router"
 import { toast } from "sonner"
 
 import { useGetMarketByIdQuery, useGetOracleTimelineQuery } from "@/features/api/markets/marketApi"
-import { extractDisputeData } from "@/features/markets/disputeHelpers"
+import {
+  extractDisputeData,
+  getDisputeStatus,
+  getDisputeWindowRemaining,
+} from "@/features/markets/disputeHelpers"
+import { useDisputeClock } from "@/hooks/dispute/useDisputeClock"
 import { useDisputeTransactions } from "@/hooks/dispute/useDisputeTransactions"
 
 // Shared card styling. No hover effects: these are read-only panels, not buttons.
@@ -32,18 +37,31 @@ export const DisputePage = () => {
     data: timelineData,
     isLoading: timelineLoading,
     isError: timelineError,
-  } = useGetOracleTimelineQuery(id ?? "")
+  } = useGetOracleTimelineQuery(id ?? "", {
+    pollingInterval: 15_000,
+    refetchOnMountOrArgChange: true,
+  })
   // Derive the latest oracle state from the timeline
   const latestOracleAction: number | null = timelineData?.data?.length
     ? (timelineData.data[timelineData.data.length - 1]?.action ?? null)
     : null
 
-  // RESOLUTION_ACTION.PROPOSE = 1 — only allow dispute in this state
-  const PROPOSE = 1
-
   const disputeData = extractDisputeData(timelineData)
 
-  const [countdown, setCountdown] = useState<string>("")
+  const proposedTimestamp = timelineData?.data
+    ?.slice()
+    .reverse()
+    .find((entry) => entry.action === 1)?.createdAt
+  const now = useDisputeClock()
+  const locallyRaised = !!id && localStorage.getItem(`dispute_raised_${id}`) === "true"
+  const disputeStatus = getDisputeStatus(latestOracleAction, proposedTimestamp, locallyRaised, now)
+  const remaining = getDisputeWindowRemaining(proposedTimestamp, now)
+  const countdown =
+    remaining == null
+      ? "Unavailable"
+      : remaining === 0
+        ? "Expired"
+        : `${Math.floor(remaining / 3_600_000)}h ${Math.floor(remaining / 60_000) % 60}m ${Math.floor(remaining / 1000) % 60}s`
   const [isSubmitting, setIsSubmitting] = useState(false)
   // Stays true after a successful dispute so the button can't be clicked again while the page
   // waits to close itself.
@@ -54,33 +72,7 @@ export const DisputePage = () => {
   const [status, setStatus] = useState<string>("")
   const [copied, setCopied] = useState(false)
 
-  useEffect(() => {
-    if (!disputeData?.proposedTimestamp) return
-
-    const interval = setInterval(() => {
-      const twoHoursInMs = 2 * 60 * 60 * 1000
-      const proposedTime = new Date(disputeData.proposedTimestamp).getTime()
-      const expiresAt = proposedTime + twoHoursInMs
-      const now = Date.now()
-
-      const distance = expiresAt - now
-      if (distance < 0) {
-        setCountdown("Expired")
-        clearInterval(interval)
-        return
-      }
-
-      const hours = Math.floor((distance % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60))
-      const minutes = Math.floor((distance % (1000 * 60 * 60)) / (1000 * 60))
-      const seconds = Math.floor((distance % (1000 * 60)) / 1000)
-
-      setCountdown(`${hours}h ${minutes}m ${seconds}s`)
-    }, 1000)
-
-    return () => clearInterval(interval)
-  }, [disputeData?.proposedTimestamp])
-
-  const handleCancel = () => navigate(-1)
+  const handleCancel = () => navigate(`/event/${id ?? ""}`)
 
   const handleCopyIdentifier = async () => {
     try {
@@ -97,6 +89,11 @@ export const DisputePage = () => {
 
   const handleSubmit = async () => {
     if (submitLock.current || isSubmitted) return
+    const currentStatus = getDisputeStatus(latestOracleAction, proposedTimestamp, locallyRaised)
+    if (!currentStatus.canRaiseDispute) {
+      toast.error(currentStatus.message || "Dispute unavailable")
+      return
+    }
     if (!disputeData) {
       toast.error("Dispute data is unavailable. Please refresh and try again.")
       return
@@ -136,6 +133,17 @@ export const DisputePage = () => {
         return
       }
 
+      // A wallet approval can stay open past the dispute deadline.
+      const statusAfterApproval = getDisputeStatus(
+        latestOracleAction,
+        proposedTimestamp,
+        locallyRaised,
+      )
+      if (!statusAfterApproval.canRaiseDispute) {
+        toast.error(statusAfterApproval.message || "Dispute unavailable")
+        return
+      }
+
       // Step 2: Submit Dispute
       const disputeResult = await submitDisputeTransaction(
         identifier, // sourced from market.oracleIdentifier — timeline rows don't include this
@@ -158,7 +166,7 @@ export const DisputePage = () => {
       }
 
       setTimeout(() => {
-        navigate(-1)
+        navigate(`/event/${id ?? ""}`)
       }, 3000)
     } catch (err: unknown) {
       console.error(err)
@@ -191,6 +199,34 @@ export const DisputePage = () => {
         </p>
       </div>
     )
+
+  if (!disputeStatus.canRaiseDispute && !isSubmitted)
+    return (
+      <div className="flex items-center justify-center md:min-h-screen  p-6">
+        <div className="bg-linear-to-b from-white/5 to-white/2 border border-white/10 py-5 px-6 rounded-lg max-w-md w-full relative overflow-hidden">
+          <div className="flex flex-wrap items-center gap-4 mb-6">
+            <div className="p-3 bg-dispute/10 border border-dispute/30 rounded-md">
+              <AlertTriangle className="text-dispute" size={24} />
+            </div>
+            <h2 className="font-lg font-bold mb-2">
+              {remaining === 0 && latestOracleAction === 1 && !locallyRaised
+                ? "Awaiting settlement"
+                : "Dispute unavailable"}
+            </h2>
+          </div>
+          <p className="font-sm text-white/60 leading-relaxed mb-8">
+            {disputeStatus.message || "The market is not in a disputable state."}
+          </p>
+          <button
+            onClick={handleCancel}
+            className="w-full cursor-pointer rounded-md bg-primary px-6 py-4 font-base font-bold text-black transition-all hover:bg-primary/90"
+          >
+            Back to market
+          </button>
+        </div>
+      </div>
+    )
+
   if (!market || !disputeData)
     return (
       <div className="flex flex-col items-center justify-center min-h-screen bg-black text-white p-6 text-center">
@@ -201,34 +237,6 @@ export const DisputePage = () => {
         <p className="text-gray-500 max-w-xs font-sm ">
           No disputable answer found for this market.
         </p>
-      </div>
-    )
-
-  // ── Guard: only allow dispute when oracle is in PROPOSE state (action=1)
-  if (latestOracleAction !== PROPOSE)
-    return (
-      <div className="flex items-center justify-center md:min-h-screen  p-6">
-        <div className="bg-linear-to-b from-white/5 to-white/2 border border-white/10 py-5 px-6 rounded-lg max-w-md w-full relative overflow-hidden">
-          <div className="flex flex-wrap items-center gap-4 mb-6">
-            <div className="p-3 bg-dispute/10 border border-dispute/30 rounded-md">
-              <AlertTriangle className="text-dispute" size={24} />
-            </div>
-            <h2 className="font-lg font-bold mb-2">Dispute unavailable</h2>
-          </div>
-          <p className="font-sm text-white/60 leading-relaxed mb-8">
-            {latestOracleAction === 2 && "A dispute has already been raised for this market."}
-            {latestOracleAction === 3 && "This dispute has already been settled by the admin."}
-            {latestOracleAction === 4 &&
-              "This market has been fully settled. No further disputes are possible."}
-            {latestOracleAction == null && "The market is not in a disputable state."}
-          </p>
-          <button
-            onClick={handleCancel}
-            className="w-full cursor-pointer rounded-md bg-primary px-6 py-4 font-base font-bold text-black transition-all hover:bg-primary/90"
-          >
-            Back to market
-          </button>
-        </div>
       </div>
     )
 

@@ -87,11 +87,20 @@ const EventPage = () => {
   const [toggleBookmark] = useToggleBookmarkMutation()
 
   // ── Oracle timeline — used to determine dispute eligibility ────────────────
-  const { data: oracleTimeline } = useGetOracleTimelineQuery(id ?? "", { skip: !id })
+  const { data: oracleTimeline } = useGetOracleTimelineQuery(id ?? "", {
+    skip: !id,
+    pollingInterval: 15_000,
+    refetchOnMountOrArgChange: true,
+  })
   // The latest entry's action tells us the current oracle state
   const latestOracleAction: number | null = oracleTimeline?.data?.length
     ? (oracleTimeline.data[oracleTimeline.data.length - 1]?.action ?? null)
     : null
+
+  const proposedTimestamp = oracleTimeline?.data
+    ?.slice()
+    .reverse()
+    .find((entry) => entry.action === 1)?.createdAt
 
   // useprice socket
 
@@ -223,7 +232,9 @@ const EventPage = () => {
     displayWinningOutcome == null && latestTimelineResponse != null
       ? latestTimelineResponse === 1
         ? "YES"
-        : "NO"
+        : latestTimelineResponse === 0
+          ? "NO"
+          : null
       : null
 
   return (
@@ -388,6 +399,7 @@ const EventPage = () => {
                     resolutionTime={market.resolutionTime}
                     marketId={market.id}
                     latestOracleAction={latestOracleAction}
+                    proposedTimestamp={proposedTimestamp}
                     proposedOutcome={proposedOutcome}
                   />
                 ) : (
@@ -442,6 +454,7 @@ const EventPage = () => {
                     resolutionTime={market.resolutionTime}
                     marketId={market.id}
                     latestOracleAction={latestOracleAction}
+                    proposedTimestamp={proposedTimestamp}
                     proposedOutcome={proposedOutcome}
                   />
                 </div>

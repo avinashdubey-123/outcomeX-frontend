@@ -1,15 +1,9 @@
 // src/components/market/MarketResolvedCard.tsx
 
-import { useEffect, useState } from "react"
 import { useNavigate } from "react-router"
 
-// Mirror of backend RESOLUTION_ACTION constants
-const RESOLUTION_ACTION = {
-  PROPOSE: 1,
-  DISPUTE: 2,
-  DISPUTE_SETTLEMENT: 3,
-  SETTLE: 4,
-} as const
+import { getDisputeStatus } from "@/features/markets/disputeHelpers"
+import { useDisputeClock } from "@/hooks/dispute/useDisputeClock"
 
 interface MarketResolvedCardProps {
   winningOutcome: "YES" | "NO" | "To be decided"
@@ -17,6 +11,8 @@ interface MarketResolvedCardProps {
   marketId?: string
   /** The `action` value of the latest entry in the oracle timeline, or null/undefined if not loaded yet. */
   latestOracleAction?: number | null
+  /** Creation time of the latest proposal, used to calculate the dispute deadline. */
+  proposedTimestamp?: string | null
   /** The proposed-but-not-yet-settled answer from the oracle timeline, if any. */
   proposedOutcome?: "YES" | "NO" | null
 }
@@ -34,27 +30,25 @@ export const MarketResolvedCard = ({
   marketId,
   latestOracleAction,
   proposedOutcome,
+  proposedTimestamp,
 }: MarketResolvedCardProps) => {
   const navigate = useNavigate()
   const isYesWon = winningOutcome === "YES"
   const TBD = winningOutcome === "To be decided"
   const color = TBD ? "#A9A8AD" : isYesWon ? "#00c853" : "#e53935"
   const showProposed = TBD && proposedOutcome != null
-  const isDisputeSettlement = latestOracleAction === RESOLUTION_ACTION.DISPUTE_SETTLEMENT
-  const isSettle = latestOracleAction === RESOLUTION_ACTION.SETTLE
+  const isDisputeSettlement = latestOracleAction === 3
+  const isSettle = latestOracleAction === 4
 
-  const [localDisputeRaised, setLocalDisputeRaised] = useState(false)
-
-  useEffect(() => {
-    if (marketId && localStorage.getItem(`dispute_raised_${marketId}`) === "true") {
-      setLocalDisputeRaised(true)
-    }
-  }, [marketId])
-
-  // ── Dispute is only allowed when the LATEST oracle action is PROPOSE (1).
-  // Any subsequent state (DISPUTE, DISPUTE_SETTLEMENT, SETTLE) means it's too
-  // late — either already disputed or fully settled.
-  const canRaiseDispute = latestOracleAction === RESOLUTION_ACTION.PROPOSE && !localDisputeRaised
+  const now = useDisputeClock()
+  const localDisputeRaised =
+    !!marketId && localStorage.getItem(`dispute_raised_${marketId}`) === "true"
+  const { canRaiseDispute, message } = getDisputeStatus(
+    latestOracleAction,
+    proposedTimestamp,
+    localDisputeRaised,
+    now,
+  )
 
   const handleRaiseDispute = () => {
     navigate(`/dispute/${marketId ?? ""}`)
@@ -65,7 +59,7 @@ export const MarketResolvedCard = ({
       {/* Header */}
       <div className="px-4  text-center">
         <div className="font-base  uppercase mb-1.5 mt-2 text-white/60  text-nowrap">
-          Market Resolved
+          {isSettle ? "Market Resolved" : "Market Ended"}
         </div>
         <div className="font-md text-white">{formatMarketDate(resolutionTime)}</div>
       </div>
@@ -93,7 +87,7 @@ export const MarketResolvedCard = ({
           {showProposed ? proposedOutcome : winningOutcome}
         </div>
 
-        {showProposed && !isDisputeSettlement && !isSettle && (
+        {showProposed && latestOracleAction === 1 && canRaiseDispute && (
           <p className="text-xs text-white/40 italic -mt-1 mb-1">
             Awaiting settlement — not yet final
           </p>
@@ -102,7 +96,7 @@ export const MarketResolvedCard = ({
 
       {/* Dispute Section */}
       <div className="px-5  text-center">
-        {canRaiseDispute ? (
+        {canRaiseDispute && marketId ? (
           <button
             onClick={handleRaiseDispute}
             className="w-full py-2 px-4 rounded-lg border border-dispute bg-dispute/10 text-dispute text-sm font-semibold hover:bg-dispute/20 transition-colors"
@@ -110,15 +104,7 @@ export const MarketResolvedCard = ({
             Raise Dispute
           </button>
         ) : latestOracleAction == null ? null : ( // Timeline not yet loaded — show nothing to avoid flash of wrong state
-          <p className="text-xs text-white/40 italic">
-            {latestOracleAction === RESOLUTION_ACTION.SETTLE
-              ? "Market settled — dispute period closed"
-              : latestOracleAction === RESOLUTION_ACTION.DISPUTE_SETTLEMENT
-                ? "Dispute settled by admin"
-                : latestOracleAction === RESOLUTION_ACTION.DISPUTE || localDisputeRaised
-                  ? "Dispute already raised"
-                  : "Dispute not available"}
-          </p>
+          <p className="text-xs text-white/40 italic">{message}</p>
         )}
       </div>
     </div>
