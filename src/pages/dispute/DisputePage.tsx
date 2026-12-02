@@ -85,12 +85,21 @@ export const DisputePage = () => {
     }
   }
 
-  const { approveUSDC, submitDisputeTransaction } = useDisputeTransactions()
+  const {
+    approveUSDC,
+    submitDisputeTransaction,
+    approveTxHash,
+    disputeTxHash,
+    hasPendingTransaction,
+    canResetPendingTransaction,
+    resetPendingTransaction,
+  } = useDisputeTransactions()
+  const transactionHash = disputeTxHash || approveTxHash
 
   const handleSubmit = async () => {
     if (submitLock.current || isSubmitted) return
     const currentStatus = getDisputeStatus(latestOracleAction, proposedTimestamp, locallyRaised)
-    if (!currentStatus.canRaiseDispute) {
+    if (!currentStatus.canRaiseDispute && !hasPendingTransaction) {
       toast.error(currentStatus.message || "Dispute unavailable")
       return
     }
@@ -126,10 +135,14 @@ export const DisputePage = () => {
         oracleAddress,
         disputeData.bondAmount.toString(),
         onProgress,
+        identifier,
       )
 
       if (!approvalResult.success) {
-        toast.error("USDC approval failed", { description: errorDescription(approvalResult.error) })
+        if (approvalResult.pending) {
+          setStatus(approvalResult.error ?? "Transaction is awaiting confirmation.")
+          toast.info("USDC approval is still pending", { description: approvalResult.error })
+        } else toast.error("USDC approval failed", { description: approvalResult.error })
         return
       }
 
@@ -139,7 +152,10 @@ export const DisputePage = () => {
         proposedTimestamp,
         locallyRaised,
       )
-      if (!statusAfterApproval.canRaiseDispute) {
+      if (
+        !statusAfterApproval.canRaiseDispute &&
+        approvalResult.txHash !== "dispute-already-sent"
+      ) {
         toast.error(statusAfterApproval.message || "Dispute unavailable")
         return
       }
@@ -152,9 +168,10 @@ export const DisputePage = () => {
       )
 
       if (!disputeResult.success) {
-        toast.error("Dispute submission failed", {
-          description: errorDescription(disputeResult.error),
-        })
+        if (disputeResult.pending) {
+          setStatus(disputeResult.error ?? "Transaction is awaiting confirmation.")
+          toast.info("Dispute transaction is still pending", { description: disputeResult.error })
+        } else toast.error("Dispute submission failed", { description: disputeResult.error })
         return
       }
 
@@ -174,7 +191,6 @@ export const DisputePage = () => {
     } finally {
       submitLock.current = false
       setIsSubmitting(false)
-      setStatus("")
     }
   }
 
@@ -200,7 +216,7 @@ export const DisputePage = () => {
       </div>
     )
 
-  if (!disputeStatus.canRaiseDispute && !isSubmitted)
+  if (!disputeStatus.canRaiseDispute && !isSubmitted && !isSubmitting && !hasPendingTransaction)
     return (
       <div className="flex items-center justify-center md:min-h-screen  p-6">
         <div className="bg-linear-to-b from-white/5 to-white/2 border border-white/10 py-5 px-6 rounded-lg max-w-md w-full relative overflow-hidden">
@@ -372,23 +388,52 @@ export const DisputePage = () => {
           <div className="flex flex-col gap-3">
             <button
               onClick={handleSubmit}
-              disabled={isSubmitting || isSubmitted || isExpired}
+              disabled={isSubmitting || isSubmitted || (isExpired && !hasPendingTransaction)}
               aria-busy={isSubmitting}
               className="flex w-full cursor-pointer items-center justify-center gap-3 rounded-md bg-primary px-6 py-4 font-base font-bold tracking-widest text-black uppercase transition-all hover:bg-primary/90 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 disabled:grayscale"
             >
               {isSubmitting ? <Loader2 size={16} className="animate-spin" /> : <Gavel size={16} />}
-              {isExpired
-                ? "Period expired"
-                : isSubmitting
-                  ? "Processing..."
-                  : isSubmitted
-                    ? "Dispute submitted"
-                    : "Submit dispute"}
+              {isSubmitting
+                ? "Processing..."
+                : isSubmitted
+                  ? "Dispute submitted"
+                  : hasPendingTransaction
+                    ? "Check transaction status"
+                    : isExpired
+                      ? "Period expired"
+                      : "Submit dispute"}
             </button>
-            {isSubmitting && status && (
+            {(isSubmitting || hasPendingTransaction) && status && (
               <p className="text-center font-xs text-white/50" aria-live="polite">
                 {status}
               </p>
+            )}
+            {canResetPendingTransaction && !isSubmitting && (
+              <div className="text-center text-sm text-white/60">
+                <p>Only reset after cancelling the transaction in your wallet.</p>
+                <button
+                  className="mt-2 text-primary underline"
+                  onClick={async () => {
+                    const result = await resetPendingTransaction()
+                    if (result.success) {
+                      setStatus("")
+                      toast.success("Saved transaction cleared. You can try again.")
+                    } else toast.error(result.error)
+                  }}
+                >
+                  Reset saved transaction
+                </button>
+              </div>
+            )}
+            {transactionHash && (
+              <a
+                href={`https://amoy.polygonscan.com/tx/${transactionHash}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-center text-sm text-primary underline"
+              >
+                View {disputeTxHash ? "dispute" : "approval"} transaction
+              </a>
             )}
             <button
               onClick={handleCancel}
