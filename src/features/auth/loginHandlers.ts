@@ -160,7 +160,6 @@ export async function handleInjectedLogin({
     })) as unknown as string[]
     let publicAddress = accounts[0]
     publicAddress = getAddress(publicAddress as string)
-    console.log("public address:", publicAddress)
     // Step 2: get nonce + temp token from backend
     dispatch(setTempToken({ token: null }))
     const {

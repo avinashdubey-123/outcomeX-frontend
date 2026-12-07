@@ -74,7 +74,6 @@ export function PublicLayout() {
       const fcmToken = await getFCMTokenIfGranted()
       if (fcmToken && isMounted) {
         dispatch(setDeviceToken(fcmToken))
-        console.log("token from fcm :", fcmToken)
       }
 
       // Step B: Now check auth, passing the token if we have it
@@ -87,7 +86,6 @@ export function PublicLayout() {
 
     let unsubscribeMessages: (() => void) | undefined
     void listenToMessages((payload) => {
-      console.log("FCM Payload received: ", payload)
       const title = payload.notification?.title ?? payload.data?.title ?? "New notification"
       const body =
         payload.notification?.body ??
@@ -150,16 +148,6 @@ export function PublicLayout() {
   // so the two never stack, skips browsers that can't receive pushes, and honours "Not now".
   const onboardingPending = usernameOpen && profile?.data.onboardingStatus === 1
   useEffect(() => {
-    if (import.meta.env.DEV) {
-      // Shows exactly which condition is holding the pre-prompt back.
-      console.info("[push-prompt] gates", {
-        loggedIn: !!token,
-        profileLoaded: !!profile,
-        usernameModalPending: onboardingPending,
-        permission: getNotificationPermission(), // must be "default"
-        snoozed: isPushPromptSnoozed(), // must be false
-      })
-    }
     if (!token) {
       setPushPromptOpen(false)
       return
@@ -184,7 +172,6 @@ export function PublicLayout() {
     isPushSupported()
       .catch(() => false)
       .then((supported) => {
-        if (import.meta.env.DEV) console.info("[push-prompt] browser supports push:", supported)
         if (!supported || cancelled) return
         timer = setTimeout(() => {
           setPushPromptBlocked(permission === "denied")

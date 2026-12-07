@@ -182,9 +182,8 @@ const EventPage = () => {
 
   const saveAsBookmark = () => {
     try {
-      const a = toggleBookmark({ marketId: market?.id ?? "" }).unwrap
+      toggleBookmark({ marketId: market?.id ?? "" })
       toast.success("Saved")
-      console.log("market toggled with favourite:", a)
     } catch {
       toast.error("not able to save the market!! ")
     }
